@@ -36,7 +36,7 @@ Unified SRAM through a data/write-capable path. I-Cache remains read-only.
 ### ACT 4.0
 
 - [ ] 以 ACT 4.0 + Sail 作為 RV32I/M architectural verification 主線，不再使用自製 Python golden model。
-- [ ] 建立 DUT UDB configuration、`rvmodel_macros.h`、`link.ld` 與 ACT test configuration。
+- [x] 建立 DUT UDB configuration、`rvmodel_macros.h`、`link.ld` 與 ACT test configuration。
 - [ ] VCS testbench 支援載入 ACT self-checking ELF/memory image，並提供 pass、fail、timeout 與必要的 console interface。
 - [ ] 先完成 RV32I regression，再執行 RV32M regression，保存 test list、tool version、seed、log 與 coverage database。
 - [ ] 為 pipeline hazard、branch flush、cache、AXI backpressure/error 另外建立 directed tests 與 SVA，避免把 ACT 當成完整 microarchitecture verification。
@@ -52,25 +52,25 @@ Unified SRAM through a data/write-capable path. I-Cache remains read-only.
 ### 移除舊 FPGA Verification
 
 - [ ] 刪除 Vivado `Script.tcl`、`.xdc` 與 Vivado-specific simulation/project generation flow。
-- [ ] 刪除 `Verify_Script.py`、`Golden_Result.py`、`Instr_Transfer.py` 與 `.coe` conversion flow。
-- [ ] 刪除舊 `TestCase*.dat`、`RF.out`、`RF.golden`、`DM.out`、`DM.golden` 及其他舊 generated test data。
+- [x] 刪除 `Verify_Script.py`、`Golden_Result.py`、`Instr_Transfer.py` 與 `.coe` conversion flow。
+- [x] 刪除舊 `TestCase*.dat`、`RF.out`、`RF.golden`、`DM.out`、`DM.golden` 及其他舊 generated test data。
 - [ ] 刪除舊 FPGA-specific processor/cache testbench，使用新的 VCS testbench、ACT tests、directed tests 與 SVA 取代。
 - [ ] 移除 RTL 中的 Vivado/FPGA-specific BRAM attribute、absolute path 與 project dependency，改接 ASIC SRAM wrapper/model。
 
 ## RV32I 指令完整性
 
-- [ ] 加入 `MISC-MEM` opcode decode，辨識 RV32I `FENCE`，並將 `FENCE.TSO` 與 reserved configuration 保守地視為完整 `FENCE`。
-- [ ] `FENCE` 必須等待所有較早的 load/store 與 outstanding memory transaction 完成，再允許較新的 memory operation 繼續。
-- [ ] 在 `SYSTEM` opcode、`funct3 = 3'b000` 下辨識 `ECALL`，於目前單一 Machine mode 設定 `mepc`、`mcause = 11`，並 redirect 至 `mtvec`。
-- [ ] 在 `SYSTEM` opcode、`funct3 = 3'b000` 下辨識 `EBREAK`，設定 `mepc`、`mcause = 3`，並 redirect 至 `mtvec`。
-- [ ] 為 `ECALL`、`EBREAK` 建立 precise trap control：取消 younger instruction、禁止錯誤的 register/memory side effect，並加入 directed test。
+- [x] 加入 `MISC-MEM` opcode decode，辨識 RV32I `FENCE`，並將 `FENCE.TSO` 與 reserved configuration 保守地視為完整 `FENCE`。
+- [x] `FENCE` 必須等待所有較早的 load/store 與 outstanding memory transaction 完成，再允許較新的 memory operation 繼續。
+- [x] 在 `SYSTEM` opcode、`funct3 = 3'b000` 下辨識 `ECALL`，於目前單一 Machine mode 設定 `mepc`、`mcause = 11`，並 redirect 至 `mtvec`。
+- [x] 在 `SYSTEM` opcode、`funct3 = 3'b000` 下辨識 `EBREAK`，設定 `mepc`、`mcause = 3`，並 redirect 至 `mtvec`。
+- [x] 為 `ECALL`、`EBREAK` 建立 precise trap control：取消 younger instruction、禁止錯誤的 register/memory side effect，並加入 directed test。
 
 ## Phase 1: Unified SRAM
 
-- [ ] 建立 Unified SRAM module，初步容量規劃為 64 KiB。
-- [ ] Port A 提供 instruction-side read，Port B 提供 data-side read/write。
+- [x] 建立 Unified SRAM module，容量為 192 KiB (可放入最大的 ACT 程式)。
+- [x] Port A 提供 instruction-side read，Port B 提供 data-side read/write。
 - [ ] 將目前分離的 instruction/data memory image 合併成單一 `.mem` 或 `.coe`。
-- [ ] 設定 reset vector，第一版暫定為 `0x0000_0000`。
+- [x] 設定 reset vector，第一版暫定為 `0x0000_0000`。
 - [ ] 在 SPEC 定義 dual-port same-address read/write collision 的限制。
 
 ## Phase 2: Decoupled Frontend、Elastic Pipeline 與 I-Cache
@@ -85,19 +85,19 @@ Unified SRAM through a data/write-capable path. I-Cache remains read-only.
 
 ### I-Cache 與 Frontend
 
-- [ ] 將 CPU/cache interface 改成完整的 request/response ready-valid handshake。
-- [ ] 讓 I-Cache hit path 可以每 cycle 接受一筆 sequential fetch request。
+- [x] 將 CPU/cache interface 改成完整的 request/response ready-valid handshake。
+- [x] 讓 I-Cache hit path 可以每 cycle 接受一筆 sequential fetch request。
 - [ ] response 攜帶 PC、instruction、prediction metadata、fault 與 epoch。
 - [ ] 加入至少 2-entry fetch queue，降低 frontend 與 pipeline 的耦合。
 - [ ] 加入 I-Cache hit、miss 與 refill-cycle performance counters。
 
 ## Phase 3: `Zifencei`
 
-- [ ] ISA 宣告加入 `Zifencei`，完整名稱暫定為 `RV32IM_Zicsr_Zifencei`。
-- [ ] decode `FENCE.I`，opcode 為 `MISC-MEM`，`funct3` 為 `3'b001`。
-- [ ] 執行 `FENCE.I` 前等待 outstanding D-side store 完成。
-- [ ] 第一版採用 whole I-Cache invalidation，並清除 pending fetch response。
-- [ ] flush frontend/fetch queue，從 `FENCE.I` 下一個 PC 重新 fetch。
+- [x] ISA 宣告加入 `Zifencei`，完整名稱暫定為 `RV32IM_Zicsr_Zifencei`。
+- [x] decode `FENCE.I`，opcode 為 `MISC-MEM`，`funct3` 為 `3'b001`。
+- [x] 執行 `FENCE.I` 前等待 outstanding D-side store 完成。
+- [x] 第一版採用 whole I-Cache invalidation，並清除 pending fetch response。
+- [x] flush frontend/fetch queue，從 `FENCE.I` 下一個 PC 重新 fetch。
 
 ## Phase 4: SoC 基礎功能
 
@@ -117,8 +117,8 @@ Unified SRAM through a data/write-capable path. I-Cache remains read-only.
 
 ## 待決定參數
 
-- [ ] Unified SRAM 容量是否維持 64 KiB。
+- [x] Unified SRAM 容量：FPGA 版採用 192 KiB。
 - [ ] CPU/cache 之間保留 AXI4，或改用較精簡的 native ready-valid interface。
 - [ ] Unified SRAM 使用 vendor BRAM primitive，或撰寫可推導 true dual-port BRAM 的 portable RTL。
 - [ ] 第一版是否只用 `.mem/.coe` 初始化，暫不加入 Boot ROM。
-- [ ] `FENCE.I` 是否與 Unified SRAM 第一版一起實作。
+- [x] `FENCE.I` 與 Unified SRAM 第一版一起實作。

@@ -12,11 +12,6 @@
     // Instruction Memory
     `define INSTR_WIDTH         32
 
-    // Data Memory
-    `define DATA_MEM_SIZE       32
-    `define DATA_MEM_WIDTH      32
-    `define DATA_MEM_ADDR_WIDTH 32
-
     // ============================================================================
     // Register File Configuration
     // ============================================================================
@@ -126,9 +121,8 @@
     `define DATA_W 32
     `define ADDR_W 32
     `define AXI_ID_W 4
-    `define BRAM_DEPTH 1024
+    // Unified memory: 49152 words = 192 KiB
+    `define BRAM_DEPTH 49152
     `define BRAM_ADDR_W $clog2(`BRAM_DEPTH)
-    `define DATA_BRAM_DEPTH (`DATA_MEM_SIZE/4)
-    `define DATA_BRAM_ADDR_W $clog2(`DATA_BRAM_DEPTH)
 
 `endif // SYSTEM_DEF_VH

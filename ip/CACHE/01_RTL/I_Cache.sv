@@ -99,6 +99,7 @@ module I_Cache #(
     logic [INDEX_W-1:0] miss_index;
     logic [TAG_W-1:0] miss_tag;
     logic [WORD_OFFSET_W-1:0] miss_word;
+    logic victim_way;
     logic refill_way;
     logic [REFILL_CNT_W-1:0] refill_count;
     logic refill_failed;
@@ -113,6 +114,8 @@ module I_Cache #(
     logic r_fire;
     logic current_beat_good;
     logic current_last_good;
+    logic refill_write;
+    logic refill_commit;
 
     //=============================================================
     //                       Lookup Datapath
@@ -121,6 +124,8 @@ module I_Cache #(
     assign lookup_tag = lookup_addr[ADDR_W-1:OFFSET_W+INDEX_W];
     assign lookup_word = lookup_addr[OFFSET_W-1:BYTE_LSB];
     assign lookup_data_addr = {lookup_index, lookup_word};
+    assign victim_way = (!valid_array[0][lookup_index])? 1'b0 :
+                        (!valid_array[1][lookup_index])? 1'b1 : lru_array[lookup_index];
 
     always_comb begin : HIT_LOOKUP
         lookup_hit = 1'b0;
@@ -176,6 +181,20 @@ module I_Cache #(
     assign current_beat_good = (R_ID == AR_ID) && (R_RESP == AXI_OKAY);
     assign current_last_good = R_LAST == (refill_count == LAST_BEAT);
     assign refill_data_addr = {miss_index, refill_count};
+    assign refill_write = r_fire && current_beat_good;
+    assign refill_commit = r_fire && R_LAST && !refill_failed &&
+                           current_beat_good && current_last_good;
+
+    //=============================================================
+    //                         Cache Arrays
+    //=============================================================
+    // Kept out of the reset block so that the arrays map to distributed RAM.
+    always_ff @(posedge ACLK) begin : CACHE_ARRAYS
+        if(refill_write && !refill_way) data_way0[refill_data_addr] <= R_DATA;
+        if(refill_write && refill_way) data_way1[refill_data_addr] <= R_DATA;
+        if(refill_commit && !refill_way) tag_way0[miss_index] <= miss_tag;
+        if(refill_commit && refill_way) tag_way1[miss_index] <= miss_tag;
+    end
 
     //=============================================================
     //                         Cache Control
@@ -239,9 +258,9 @@ module I_Cache #(
                         miss_index <= lookup_index;
                         miss_tag <= lookup_tag;
                         miss_word <= lookup_word;
-                        refill_way <= (!valid_array[0][lookup_index])? 1'b0 :
-                                      (!valid_array[1][lookup_index])? 1'b1 :
-                                      lru_array[lookup_index];
+                        refill_way <= victim_way;
+                        // A failed refill leaves partial data behind, so the old line must already be gone.
+                        valid_array[victim_way][lookup_index] <= 1'b0;
                         refill_count <= '0;
                         refill_failed <= 1'b0;
                         refill_response_data <= '0;
@@ -259,12 +278,7 @@ module I_Cache #(
 
                 REFILL: begin
                     if(r_fire) begin
-                        if(current_beat_good) begin
-                            if(refill_way) data_way1[refill_data_addr] <= R_DATA;
-                            else data_way0[refill_data_addr] <= R_DATA;
-
-                            if(refill_count == miss_word) refill_response_data <= R_DATA;
-                        end
+                        if(current_beat_good && (refill_count == miss_word)) refill_response_data <= R_DATA;
 
                         if(!current_beat_good || !current_last_good) refill_failed <= 1'b1;
 
@@ -272,20 +286,13 @@ module I_Cache #(
                             response_valid <= 1'b1;
                             state <= LOOKUP;
 
-                            if(!refill_failed && current_beat_good && current_last_good) begin
+                            if(refill_commit) begin
                                 response_error <= 1'b0;
                                 response_data <= (refill_count == miss_word)?
                                                  R_DATA : refill_response_data;
                                 lru_array[miss_index] <= ~refill_way;
 
-                                if(refill_way) begin
-                                    tag_way1[miss_index] <= miss_tag;
-                                    valid_array[1][miss_index] <= 1'b1;
-                                end
-                                else begin
-                                    tag_way0[miss_index] <= miss_tag;
-                                    valid_array[0][miss_index] <= 1'b1;
-                                end
+                                valid_array[refill_way][miss_index] <= 1'b1;
                             end
                             else begin
                                 response_error <= 1'b1;

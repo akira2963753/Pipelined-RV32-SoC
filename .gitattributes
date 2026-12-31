@@ -5,3 +5,6 @@ five-stage-example/Pattern/TestCase12.dat text eol=lf
 five-stage-example/RTL/PC_Adder.v text eol=lf
 ip/CACHE/legacy/Constraint.xdc -text
 ip/CACHE/legacy/I-CACHE/Mem_Data/test_data.coe -text
+
+# WSL runs these scripts, so they must keep LF endings.
+*.sh text eol=lf

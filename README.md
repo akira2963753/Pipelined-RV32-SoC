@@ -10,50 +10,35 @@ automated Vivado regression flow.
 
 ## Current status
 
-- ISA: RV32I and RV32M
-- Pipeline: IF, ID, EX, MEM, WB
+- ISA: `RV32IM_Zicsr_Zicntr_Zifencei`, M-mode only, no interrupts
+- Pipeline: IF, ID, EX, MEM, WB with precise exceptions taken in MEM
 - Hazard handling: forwarding, load-use stall, pipeline flush
 - Branch prediction: BHT with 2-bit counters and a BTB
+- Multiply/divide: DSP multiplier and a 32-cycle iterative divider
 - L1 caches: two-way set associative, 64 sets, eight 32-bit words per line
 - D-Cache policy: write-through, no-write-allocate
-- Memory interface: full AXI4 with 4-bit transaction IDs
-- Cache refill: eight-beat incrementing AXI4 bursts
-- Verification: all 12 processor regression cases pass
-- Synthesis: Vivado 2025.1, zero errors and zero critical warnings
+- Memory interface: full AXI4 with 4-bit transaction IDs, eight-beat refills
+- Memory: 192 KiB unified dual-port block RAM
+- Verification: ACT 4.0 and random programs against Sail, on the RTL and on the
+  post-route netlist
 
 ## Architecture
 
-```text
-                              +----------------------+
-                              |  Five-stage RV32 CPU |
-                              +----------+-----------+
-                                         |
-                          +--------------+--------------+
-                          |                             |
-                    instruction                     load/store
-                          |                             |
-                    +-----v-----+                 +-----v-----+
-                    |  I-Cache  |                 |  D-Cache  |
-                    +-----+-----+                 +-----+-----+
-                          | AXI4 read                   | AXI4 read/write
-                    +-----v-----+                 +-----v-----+
-                    | I AXI4 Bus|                 | D AXI4 Bus|
-                    +-----+-----+                 +-----+-----+
-                          |                             |
-                    +-----v-----+                 +-----v-----+
-                    | I-BRAM    |                 | D-BRAM    |
-                    +-----------+                 +-----------+
-```
+![System architecture](SPEC/Report/System%20Architecture.svg)
 
-The instruction and data paths use independent AXI4 managers. One-entry
-response buffers at the CPU/cache boundary preserve a response until the
-pipeline can accept the instruction-side and data-side results atomically.
-This prevents response loss and forward-progress problems during simultaneous
-cache activity.
+![Processor pipeline](SPEC/Report/RISC-V%20Processor.svg)
 
-Architecture diagrams and design notes are available in [`SPEC/`](SPEC/).
+The editable sources are the `.drawio` files in [`SPEC/Report/`](SPEC/Report/).
 
-![Processor architecture](SPEC/RISC-V%20Processor.png)
+Instructions commit in MEM. Exceptions travel down the pipeline with their
+instruction, so stores, CSR writes and traps always take effect in program
+order. `FENCE.I` waits for older stores, invalidates the I-Cache and restarts
+fetching at the next instruction.
+
+The instruction and data buses each use one port of the same memory. A read on
+port A in the same cycle as a write to the same word on port B returns
+undefined data, so software must execute `FENCE.I` before running code that it
+has modified.
 
 ## Repository layout
 
@@ -64,12 +49,14 @@ Architecture diagrams and design notes are available in [`SPEC/`](SPEC/).
 |   |-- AXI4/                    # AXI4-to-BRAM bridge RTL and standalone tests
 |   `-- CACHE/
 |       |-- 00_TESTBED/          # Combined cache VCS verification
-|       |-- 01_RTL/              # Active I-Cache and D-Cache RTL
-|       `-- legacy/              # Previous cache implementation and XDC
-|-- RISC-V-Processor/            # Integrated processor and regression flow
+|       `-- 01_RTL/              # I-Cache and D-Cache RTL
+|-- RISC-V-Processor/            # Integrated processor and Vivado flow
 |   |-- RTL/
-|   |-- Pattern/                 # Existing assembly-style test cases
-|   `-- Testbench/               # Golden model and generated memory images
+|   |-- Testbench/               # Testbench with AXI4 assertions
+|   |-- ACT/                     # ACT 4.0 configuration and test runners
+|   |-- sim_flow.py              # Shared xsim helpers
+|   |-- Script.tcl               # Synthesis and implementation
+|   `-- Constrant.xdc
 |-- SPEC/                        # Architecture documents and diagrams
 |-- LICENSE
 `-- README.md
@@ -87,60 +74,75 @@ Architecture diagrams and design notes are available in [`SPEC/`](SPEC/).
 | Branch | `BEQ BNE BLT BGE BLTU BGEU` |
 | Jump | `JAL JALR` |
 | Upper immediate | `LUI AUIPC` |
-| CSR | `CSRRW CSRRS CSRRC` |
+| CSR | `CSRRW CSRRS CSRRC CSRRWI CSRRSI CSRRCI` |
+| System | `FENCE FENCE.I ECALL EBREAK MRET WFI` (`WFI` is a no-op) |
+
+Misaligned loads, stores and jump targets, illegal instructions and bus errors
+raise exceptions.
 
 ## Verification
 
 ### Requirements
 
-- Windows
 - Python 3
-- Xilinx Vivado 2025.1
+- Vivado 2025.1, on `PATH`, under `C:\Xilinx`, or named by `VIVADO_BIN`
+- WSL or Linux with the ACT 4.0 tools in `~/act4`, only to build test programs:
+  - `riscv-arch-test/`: [riscv/riscv-arch-test](https://github.com/riscv/riscv-arch-test), branch `act4`
+  - `tools/bin/`: `uv` and `sail_riscv_sim` 0.17.1
+  - `gcc/bin/`: `riscv32-unknown-elf-gcc` 15 or later
 
-The checked-in Vivado batch flow currently uses the local Windows installation
-at `C:\Xilinx\2025.1\Vivado`. If the repository is cloned elsewhere, update the
-absolute processor paths in `RISC-V-Processor/Script.tcl`,
-`RISC-V-Processor/RTL/I_BRAM.sv`, and
-`RISC-V-Processor/RTL/RISCV_PROCESSOR_tb.v`.
+### Architectural tests
 
-### Run the processor regression
+[ACT 4.0](https://github.com/riscv/riscv-arch-test) programs contain the
+results expected by the Sail reference model and check themselves.
 
 ```powershell
 cd RISC-V-Processor
-python Verify_Script.py
+wsl bash ACT/build_elfs.sh      # once, or after a configuration change
+python ACT/Run_ACT.py
 ```
 
-Select one test case or enter `all` to execute the complete 12-case regression.
-For every case, the script:
+### Random programs
 
-1. Converts the assembly-style pattern into instruction bytes.
-2. Generates Vivado `.coe` and synthesizable 32-bit `.mem` images.
-3. Runs the Python golden model.
-4. Creates a fresh Vivado behavioral simulation snapshot.
-5. Compares all 32 GPR values and 32 bytes of data memory.
-6. Fails the run if either AXI4 SVA checker reports a protocol violation.
+ACT tests one instruction at a time. `Random_Test.py` generates programs that
+mix dependent instructions, cache conflicts, traps and self-modifying code, and
+compares every committed instruction with Sail.
 
-The final integrated version passes all 12 existing cases without modifying
-their test programs.
+```powershell
+python ACT/Random_Test.py
+```
 
-### AXI4 protocol checking
+### Synthesis and gate-level simulation
 
-The standalone AXI4 verification environment is located under
-[`ip/AXI4/`](ip/AXI4/). Cache integration tests and protocol assertions are
-located under [`ip/CACHE/`](ip/CACHE/).
+```powershell
+vivado -mode batch -source Script.tcl   # writes build/impl
+python ACT/Run_ACT.py --gate            # all ACT programs on the netlist
+python ACT/Random_Test.py --gate        # random programs on the netlist
+python ACT/Timing_Test.py               # post-route netlist with SDF delays
+```
 
-## Synthesis result
+`--gate` uses the post-route netlist for everything except the memory module,
+which stays RTL. `Timing_Test.py` uses the complete netlist, including the
+block RAMs, and takes about an hour. It flattens the netlist first, because xsim
+2025.1 applies wrong interconnect delays below the top level. The delays are the
+maximum values, so hold times are covered by static timing analysis only.
 
-The integrated `RISCV_PROCESSOR` top was synthesized for
-`xc7z010clg400-1` with Vivado 2025.1:
+### Results
 
-- 0 synthesis errors
-- 0 critical warnings
-- instruction `.mem` initialization successfully read by synthesis
+| Check | Result |
+|---|---|
+| ACT 4.0 on RTL (I, M, Zicsr, Zicntr, Zifencei, Sm, exceptions) | 89/89 pass |
+| Random programs on RTL against Sail | 32/32 match, 66,826 instructions |
+| Implementation on xc7z010clg400-1 | 100 MHz, WNS +0.017 ns, WHS +0.037 ns |
+| Resources | 6,593 LUTs, 3,711 registers, 48 block RAMs, 4 DSPs |
+| ACT 4.0 on the post-route netlist | 89/89 pass |
+| Random programs on the post-route netlist against RTL | 32/32 leave the same memory |
+| Timing simulation with SDF delays, 4 programs at 100 MHz | 4/4 leave the same memory as the RTL, no timing violations |
 
-The current constraint requests a 250 MHz clock. Passing synthesis does not by
-itself guarantee post-place-and-route timing closure; implementation and timing
-sign-off remain separate steps.
+The timing margin is small, so RTL changes can bring back violations. The top
+level has no pin assignment yet, so `Script.tcl` does not write a bitstream.
+
+The standalone AXI4 and cache environments under [`ip/`](ip/) target VCS.
 
 ## License
 

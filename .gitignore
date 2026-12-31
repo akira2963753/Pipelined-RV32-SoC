@@ -32,3 +32,6 @@ hs_err_pid*
 .idea/
 .DS_Store
 Thumbs.db
+
+# Processor simulation, synthesis and gate-level work folder
+RISC-V-Processor/build/
