@@ -25,7 +25,7 @@
 module RISCV_PROCESSOR_tb #(
     parameter int MEM_DEPTH = 49152,
     parameter logic [31:0] RESET_VECTOR = 32'h0000_0000,
-    parameter real CLK_PERIOD = 10.0
+    parameter real CLK_PERIOD = 4.0
 );
 
     localparam int BANK_DEPTH = 16384; // Bank size of Unified_BRAM
@@ -95,9 +95,9 @@ module RISCV_PROCESSOR_tb #(
     // The timing netlist is flat, so ACT/Timing_Test.py generates this access.
     `ifdef TIMING_SIM
         `include "timing_memory.svh"
-        // The memory clock is late by the clock tree delay. The write port is
-        // stable from shortly after that edge until the block RAMs sample it.
-        assign #1.5 sample_clk = memory_clk;
+        // Sample when the clock reaches its first load: the write port already
+        // meets setup, and no flip-flop has launched the next value yet.
+        always @(memory_clk) sample_clk <= #(MEMORY_CLK_DELAY) memory_clk;
     `else
         assign memory_write = u_dut.u_memory.port_b_en && (u_dut.u_memory.port_b_we != 4'b0000);
         assign store_addr = {u_dut.u_memory.port_b_addr, 2'b00};

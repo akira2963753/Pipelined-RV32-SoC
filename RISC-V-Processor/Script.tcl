@@ -7,7 +7,8 @@
 
 set processor_root [file dirname [file normalize [info script]]]
 set repository_root [file dirname ${processor_root}]
-set part xc7z010clg400-1
+# Device of the ZCU104 board.
+set part xczu7ev-ffvc1156-2-e
 set output_dir ${processor_root}/build/impl
 set clock_period {}
 

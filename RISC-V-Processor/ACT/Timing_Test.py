@@ -32,24 +32,30 @@ PROGRAMS = {
 }
 
 
-def write_memory_access(path, netlist, design):
+def write_memory_access(path, netlist, sdf, design):
     """Generate the testbench code that loads, dumps and observes the memory."""
     cells = re.findall(r'\(\* ram_addr_begin = "(\d+)" \*\)\s*\(\* ram_addr_end = "(\d+)" \*\)\s*\(\* ram_offset = "0" \*\)\s*'
                        r'\(\* ram_slice_begin = "(\d+)" \*\)\s*\(\* ram_slice_end = "(\d+)" \*\)\s*'
-                       r'RAMB36E1 #\([^;]*?\.READ_WIDTH_A\((\d+)\)[^;]*?\\(BANK\[(\d+)\]\.\S+) ', netlist)
-    covered = {(int(bank), int(low)) for _, _, low, _, _, _, bank in cells}
-    regular = all(begin == '0' and end == '16383' and int(high) == int(low) + 1 and width == '2'
+                       r'RAMB36E2 #\([^;]*?\.READ_WIDTH_B\((\d+)\)[^;]*?\\(BANK\[(\d+)\]\.\S+) ', netlist)
+    covered = {(int(bank), int(begin), int(low)) for begin, _, low, _, _, _, bank in cells}
+    regular = all(int(end) == int(begin) + 4095 and int(high) == int(low) + 7 and width == '9'
                   for begin, end, low, high, width, _, _ in cells)
-    if not regular or len(cells) != 48 or covered != {(bank, low) for bank in range(3) for low in range(0, 32, 2)}:
+    expected = {(bank, begin, low) for bank in range(3) for begin in range(0, 16384, 4096) for low in range(0, 32, 8)}
+    if not regular or len(cells) != len(expected) or covered != expected:
         raise SystemExit('unexpected block RAM mapping in the netlist')
+    delays = re.findall(r'\(INTERCONNECT ACLK_IBUF_BUFG_inst/O \S+ \([\d.]+:[\d.]+:([\d.]+)\)', sdf)
+    if len(delays) < len(cells):
+        raise SystemExit('no clock tree delays in the SDF file')
     with open(path, 'w', encoding='ascii') as code:
-        for event, copy in (('load_memory', '{cell}[i] = {word};'), ('save_memory', '{word} = {cell}[i];')):
-            code.write(f'always @({event}) begin\n    for(int i = 0; i < BANK_DEPTH; i++) begin\n')
-            for _, _, low, _, _, name, bank in cells:
-                cell = f'u_dut.\\{flat("u_memory/" + name)} .gen_tdp.INT_RAMB_TDP.mem'
-                word = f'memory_image[{bank}*BANK_DEPTH+i][{low}+:2]'
-                code.write('        ' + copy.format(cell=cell, word=word) + '\n')
-            code.write('    end\nend\n')
+        code.write(f'localparam real MEMORY_CLK_DELAY = {min(map(float, delays)) / 1000};\n')
+        # The cell model keeps its contents in an array of single bits.
+        for event, copy in (('load_memory', '{cell}[i*8+j] = {word}[{low}+j];'), ('save_memory', '{word}[{low}+j] = {cell}[i*8+j];')):
+            code.write(f'always @({event}) begin\n    for(int i = 0; i < 4096; i++) begin\n        for(int j = 0; j < 8; j++) begin\n')
+            for begin, _, low, _, _, name, bank in cells:
+                cell = f'u_dut.\\{flat("u_memory/" + name)} .mem'
+                word = f'memory_image[{bank}*BANK_DEPTH+{begin}+i]'
+                code.write('            ' + copy.format(cell=cell, word=word, low=low) + '\n')
+            code.write('        end\n    end\nend\n')
         port = {name: design.bus('u_memory/', name) for name in ('clk', 'port_b_en', 'port_b_we', 'port_b_addr', 'port_b_wdata')}
         code.write(f'assign memory_clk = {port["clk"]};\n'
                    f'assign memory_write = {port["port_b_en"]} && ({port["port_b_we"]} != 0);\n'
@@ -60,8 +66,9 @@ def write_memory_access(path, netlist, design):
 def build(folder, implementation, period):
     """Compile the annotated netlist and testbench into a snapshot folder."""
     netlist = implementation / 'RISCV_PROCESSOR_timesim.v'
-    design = flatten(netlist, implementation / 'RISCV_PROCESSOR_timesim.sdf', folder, 'RISCV_PROCESSOR')
-    write_memory_access(folder / 'timing_memory.svh', netlist.read_text(encoding='utf-8'), design)
+    sdf = implementation / 'RISCV_PROCESSOR_timesim.sdf'
+    design = flatten(netlist, sdf, folder, 'RISCV_PROCESSOR')
+    write_memory_access(folder / 'timing_memory.svh', netlist.read_text(encoding='utf-8'), sdf.read_text(encoding='utf-8'), design)
     sim_flow.tool('xvlog', ['-sv', '-i', '.', '-d', 'GATE', '-d', 'TIMING_SIM', 'netlist.v', sim_flow.TESTBENCH], folder)
     # The error limits default to 100%: with only the reject limits at zero, a
     # short glitch leaves a LUT output at X for good.

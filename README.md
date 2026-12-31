@@ -19,6 +19,7 @@ automated Vivado regression flow.
 - D-Cache policy: write-through, no-write-allocate
 - Memory interface: full AXI4 with 4-bit transaction IDs, eight-beat refills
 - Memory: 192 KiB unified dual-port block RAM
+- Target: ZCU104 (`xczu7ev-ffvc1156-2-e`) at 250 MHz
 - Verification: ACT 4.0 and random programs against Sail, on the RTL and on the
   post-route netlist
 
@@ -85,7 +86,7 @@ raise exceptions.
 ### Requirements
 
 - Python 3
-- Vivado 2025.1, on `PATH`, under `C:\Xilinx`, or named by `VIVADO_BIN`
+- Vivado 2025.1 with Zynq UltraScale+ devices, on `PATH`, under `C:\Xilinx`, or named by `VIVADO_BIN`
 - WSL or Linux with the ACT 4.0 tools in `~/act4`, only to build test programs:
   - `riscv-arch-test/`: [riscv/riscv-arch-test](https://github.com/riscv/riscv-arch-test), branch `act4`
   - `tools/bin/`: `uv` and `sail_riscv_sim` 0.17.1
@@ -133,14 +134,14 @@ maximum values, so hold times are covered by static timing analysis only.
 |---|---|
 | ACT 4.0 on RTL (I, M, Zicsr, Zicntr, Zifencei, Sm, exceptions) | 89/89 pass |
 | Random programs on RTL against Sail | 32/32 match, 66,826 instructions |
-| Implementation on xc7z010clg400-1 | 100 MHz, WNS +0.017 ns, WHS +0.037 ns |
-| Resources | 6,593 LUTs, 3,711 registers, 48 block RAMs, 4 DSPs |
+| Implementation on xczu7ev-ffvc1156-2-e | 250 MHz, WNS +0.448 ns, WHS +0.013 ns |
+| Resources | 6,383 LUTs, 3,717 registers, 48 block RAMs, 4 DSPs |
 | ACT 4.0 on the post-route netlist | 89/89 pass |
 | Random programs on the post-route netlist against RTL | 32/32 leave the same memory |
-| Timing simulation with SDF delays, 4 programs at 100 MHz | 4/4 leave the same memory as the RTL, no timing violations |
+| Timing simulation with SDF delays, 4 programs at 250 MHz | 4/4 leave the same memory as the RTL, no timing violations |
 
-The timing margin is small, so RTL changes can bring back violations. The top
-level has no pin assignment yet, so `Script.tcl` does not write a bitstream.
+`ACLK` is the 250 MHz core clock. The top level has no clock generator and no
+pin assignment for the ZCU104 yet, so `Script.tcl` does not write a bitstream.
 
 The standalone AXI4 and cache environments under [`ip/`](ip/) target VCS.
 
