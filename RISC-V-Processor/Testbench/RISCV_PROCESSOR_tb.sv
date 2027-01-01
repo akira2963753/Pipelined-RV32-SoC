@@ -256,6 +256,18 @@ module RISCV_PROCESSOR_tb #(
         )
         else $fatal(1, "[ERROR]: Data B changed before B_READY.");
 
+        CHECK_STORE_SPACE: assert property(
+            @(posedge ACLK) disable iff(!u_dut.core_rst_n)
+            u_dut.u_cpu.u_d_cache.store_valid |-> (u_dut.u_cpu.u_d_cache.u_store_buffer.count < `STORE_DEPTH)
+        )
+        else $fatal(1, "[ERROR]: Store buffer overflow.");
+
+        CHECK_POSTED_STORE: assert property(
+            @(posedge ACLK) disable iff(!u_dut.core_rst_n)
+            u_dut.u_cpu.u_d_cache.buffer_done && u_dut.u_cpu.u_d_cache.store_posted |-> !u_dut.u_cpu.u_d_cache.buffer_error
+        )
+        else $fatal(1, "[ERROR]: A store failed after it was reported complete.");
+
         CHECK_NO_X_PC: assert property(
             @(posedge ACLK) disable iff(!u_dut.core_rst_n)
             !$isunknown({PC_OUT, u_dut.D_AW_VALID, u_dut.D_AR_VALID, u_dut.I_AR_VALID})

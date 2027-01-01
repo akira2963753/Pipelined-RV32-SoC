@@ -8,6 +8,9 @@ This directory contains the active ASIC-oriented cache RTL and its VCS verificat
 - Each cache has 64 sets and a 32-byte cache line made of eight 32-bit AXI beats.
 - I-Cache is read-only and can accept one hit request per cycle after pipeline fill.
 - D-Cache uses write-through and no-write-allocate policy with four byte strobes.
+- All D-Cache stores go through an eight-entry store buffer. Stores below `POSTED_BYTES` are complete when
+  they are accepted (`CPU_REQ_POSTED`) and get no response, so memory must never reject them. `Cache_Top`
+  keeps the default of 0: every store waits for its AXI4 response.
 - Both CPU-facing interfaces use independent request and response ready-valid handshakes.
 
 ## Directory Layout
@@ -21,6 +24,7 @@ CACHE/
 `-- 01_RTL/
     |-- I_Cache.sv
     |-- D_Cache.sv
+    |-- Store_Buffer.sv
     |-- Cache_Top.sv
     |-- file.f
     `-- 01_run
@@ -49,4 +53,5 @@ Generated logs and the simulator executable are written under `00_TESTBED/build/
 - D-Cache load hit/miss, write hit, write miss, write-through and no-write-allocate behavior.
 - Byte write strobes, CPU response backpressure and AXI channel backpressure.
 - AXI read/write error propagation to the CPU response.
+- Posted stores are not covered here. `RISC-V-Processor/Testbench/D_Cache_Test.py` tests them in the Vivado simulator.
 - SVA payload-stability, AXI attribute and reset checks.

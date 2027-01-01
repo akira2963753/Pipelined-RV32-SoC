@@ -116,6 +116,8 @@
     `define WORD_OFFEST_WIDTH 3
     `define INDEX_WIDTH 6
     `define TAG_WIDTH 21
+    // Stores that can wait for memory, a power of two
+    `define STORE_DEPTH 8
 
 
     `define DATA_W 32

@@ -26,6 +26,7 @@ foreach source_file [lsort [glob ${processor_root}/RTL/*.sv ${processor_root}/RT
 }
 read_verilog -sv ${repository_root}/ip/AXI4/01_RTL/AXI4_Bus.sv
 read_verilog -sv ${repository_root}/ip/CACHE/01_RTL/I_Cache.sv
+read_verilog -sv ${repository_root}/ip/CACHE/01_RTL/Store_Buffer.sv
 read_verilog -sv ${repository_root}/ip/CACHE/01_RTL/D_Cache.sv
 read_xdc ${processor_root}/Constrant.xdc
 

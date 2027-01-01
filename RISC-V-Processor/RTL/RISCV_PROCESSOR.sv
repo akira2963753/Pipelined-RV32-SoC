@@ -133,7 +133,8 @@ module RISCV_PROCESSOR #(
     //                       RISC-V CPU Core
     //=============================================================
     RISCV_CPU #(
-        .RESET_VECTOR(RESET_VECTOR)
+        .RESET_VECTOR(RESET_VECTOR),
+        .MEM_BYTES(MEM_DEPTH * 4)
     ) u_cpu (
         .ACLK(ACLK),
         .ARESETn(core_rst_n),

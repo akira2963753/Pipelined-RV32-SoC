@@ -27,6 +27,7 @@ Sail reference model, both as RTL and as a post-route netlist.
 | Multiply/divide | Pipelined DSP multiplier, iterative divider with one quotient bit per cycle |
 | L1 caches | 4 KiB each, two ways, 64 sets, 32-byte lines, LRU |
 | D-Cache policy | Write-through, no write allocate |
+| Store buffer | Eight stores, written to memory in program order |
 | Buses | Separate 32-bit AXI4 instruction and data buses, eight-beat refills |
 | Memory | 192 KiB unified dual-port block RAM |
 | Console | Transmit-only UART, 115200 baud |
@@ -48,7 +49,7 @@ The program prints this text on the simulated UART:
 ```text
 Hello from RV32IM on ZCU104
 Primes below 1000: 168
-Cycles: 21990, instructions: 10322
+Cycles: 13947, instructions: 10322
 PASS
 ```
 
@@ -85,7 +86,7 @@ editable sources. The other files in that folder describe earlier versions.
   which also catches a stale BTB target.
 - **Instructions commit in MEM.** Exceptions travel down the pipeline with their
   instruction, so stores, CSR writes and traps take effect in program order.
-- **`FENCE.I`** waits for older stores, invalidates the I-Cache and restarts
+- **`FENCE.I`** waits until older stores are in memory, invalidates the I-Cache and restarts
   fetching at the next instruction.
 
 ### Instruction cost
@@ -95,16 +96,28 @@ Cycles measured in RTL simulation, with the code already in the I-Cache:
 | Case | Cycles |
 |---|---:|
 | ALU instruction, CSR access, correctly predicted branch | 1 |
-| Load, D-Cache hit | 3 |
-| Load, D-Cache miss | 14 |
-| Store to memory | 6 |
+| Load, D-Cache hit | 2 |
+| Load, D-Cache miss | 13 |
+| Store to memory | 1 |
+| Store to memory, store buffer full | 3 |
 | Multiply | 4 |
 | Divide or remainder | 35 |
 | Mispredicted branch or jump | 5 |
 | Extra stall when the next instruction uses a load or CSR result | 1 |
 
-Loads and stores block the pipeline until the D-Cache responds. The demo program
-averages 2.1 cycles per instruction.
+The demo program averages 1.35 cycles per instruction.
+
+### Store buffer
+
+A store to the block RAM is finished when the D-Cache accepts it. The cache is
+updated in the next cycle, and the store waits in the buffer for the data bus.
+
+- **Loads that hit** do not wait for the buffer, because the cache already has the
+  new data.
+- **Loads that miss** read the line from memory. They wait only while the buffer
+  holds a store to the same cache set, and pass all other stores.
+- **Stores outside the block RAM**, such as the UART, first wait for the buffer to
+  empty and then for the bus response. Access faults therefore stay precise.
 
 ### Memory and buses
 
@@ -128,7 +141,7 @@ Parameters of `RISCV_PROCESSOR`:
 | `RESET_VECTOR` | `32'h0000_0000` | First instruction address |
 | `UART_CLKS_PER_BIT` | `2170` | Core clock frequency divided by the baud rate |
 
-Predictor and cache sizes are defined in
+Predictor, cache and store buffer sizes are defined in
 [`RTL/SYSTEM_DEF.vh`](RISC-V-Processor/RTL/SYSTEM_DEF.vh).
 
 ## Programming model
@@ -200,7 +213,7 @@ no younger instruction takes effect.
 .
 |-- RISC-V-Processor/            # Integrated processor and Vivado flow
 |   |-- RTL/                     # CPU, UART, memory and top level
-|   |-- Testbench/               # Processor testbench with AXI4 assertions
+|   |-- Testbench/               # Processor testbench with AXI4 assertions, D-Cache stress test
 |   |-- ACT/                     # ACT 4.0 configuration and test runners
 |   |-- Board/                   # ZCU104 top level, pins, demo program and bitstream flow
 |   |-- sim_flow.py              # Shared xsim helpers
@@ -225,6 +238,7 @@ Each step checks something that the previous one cannot:
 |---|---|
 | Architectural tests (ACT 4.0) | Every instruction, CSR and exception against Sail results |
 | Random programs | Hazards, cache conflicts, traps and self-modifying code, instruction by instruction against Sail |
+| D-Cache stress test | Loads, stores and invalidations against a memory with random delays |
 | Gate-level simulation | That synthesis and implementation kept the behavior |
 | Timing simulation | Reset, constraints and netlist with real delays at 250 MHz |
 | Board simulation | Clock, reset, UART and the program inside the memory |
@@ -264,6 +278,16 @@ compares every committed instruction and register write.
 ```powershell
 python ACT/Random_Test.py                       # seeds 1 to 32
 python ACT/Random_Test.py --count 8 --seed 100  # other seeds
+```
+
+### D-Cache stress test
+
+The block RAM always answers after the same delay. This test drives the D-Cache
+alone with a memory that changes its speed, and checks every load, the order of
+the stores and the final memory contents. It needs only Python and Vivado.
+
+```powershell
+python Testbench/D_Cache_Test.py
 ```
 
 ### Synthesis and gate-level simulation
@@ -307,9 +331,10 @@ See [`ip/CACHE/README.md`](ip/CACHE/README.md) for the cache test scope.
 | Check | Result |
 |---|---|
 | ACT 4.0 on RTL | 89/89 pass |
-| Random programs on RTL against Sail | 32/32 match, 66,826 instructions |
+| Random programs on RTL against Sail | 96/96 match, 200,451 instructions |
+| D-Cache stress test | 4/4 seeds pass, 800,000 requests |
 | ACT 4.0 on the post-route netlist | 89/89 pass |
-| Random programs on the post-route netlist | 32/32 leave the same memory as the RTL |
+| Random programs on the post-route netlist | 96/96 leave the same memory as the RTL |
 | Timing simulation with SDF delays at 250 MHz | 4/4 leave the same memory as the RTL, no timing violations |
 | Demo program in RTL simulation of the board top | Complete UART output |
 | Demo program on the routed board netlist | First word received at 115200 baud |
@@ -323,10 +348,10 @@ Post-route results for `xczu7ev-ffvc1156-2-e` at 250 MHz:
 
 | | Processor alone | ZCU104 board top |
 |---|---:|---:|
-| Setup slack (WNS) | +0.275 ns | +0.419 ns |
-| Hold slack (WHS) | +0.005 ns | +0.005 ns |
-| LUTs | 6,421 (2.8%) | 6,646 (2.9%) |
-| Registers | 3,746 (0.8%) | 3,756 (0.8%) |
+| Setup slack (WNS) | +0.368 ns | +0.202 ns |
+| Hold slack (WHS) | +0.012 ns | +0.004 ns |
+| LUTs | 6,717 (2.9%) | 6,775 (2.9%) |
+| Registers | 3,772 (0.8%) | 3,820 (0.8%) |
 | Block RAMs (36 Kb) | 48 (15.4%) | 48 (15.4%) |
 | DSPs | 4 (0.2%) | 4 (0.2%) |
 

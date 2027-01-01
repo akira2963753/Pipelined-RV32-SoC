@@ -199,6 +199,17 @@ def rtl_trace(path):
     return records
 
 
+def drop_final_loop(records):
+    """Remove the jump to itself that ends every program.
+
+    Sail stops at the store to tohost. The RTL repeats the jump until that store
+    has left the store buffer.
+    """
+    while records and records[-1][1] == 0x0000006F:
+        records.pop()
+    return records
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--count', type=int, default=32)
@@ -227,12 +238,12 @@ def main():
 
     failed = total = 0
     for name in names:
-        expected = sail_trace(folder / f'{name}.sail')
-        actual = rtl_trace(folder / f'{name}.trace')
+        expected = drop_final_loop(sail_trace(folder / f'{name}.sail'))
+        actual = drop_final_loop(rtl_trace(folder / f'{name}.trace'))
         # The RTL stops as soon as tohost is written; Sail runs a little longer.
         count = min(len(expected), len(actual))
         mismatch = next((i for i in range(count) if expected[i] != actual[i]), None)
-        passed = results[name][0] == 'PASS' and mismatch is None and 0 <= len(expected) - count < 8 and count == len(actual)
+        passed = results[name][0] == 'PASS' and expected == actual
         failed += not passed
         total += count
         print(f'{"PASS" if passed else "FAIL"} {name}: {count} instructions, {results[name][0]}')

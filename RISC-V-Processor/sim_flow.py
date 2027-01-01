@@ -22,6 +22,7 @@ RTL_SOURCES = [
     RTL / 'CPU_PKG.sv',
     REPO / 'ip/AXI4/01_RTL/AXI4_Bus.sv',
     REPO / 'ip/CACHE/01_RTL/I_Cache.sv',
+    REPO / 'ip/CACHE/01_RTL/Store_Buffer.sv',
     REPO / 'ip/CACHE/01_RTL/D_Cache.sv',
 ] + sorted(p for p in RTL.glob('*.*v') if p.name != 'CPU_PKG.sv')
 TESTBENCH = ROOT / 'Testbench/RISCV_PROCESSOR_tb.sv'

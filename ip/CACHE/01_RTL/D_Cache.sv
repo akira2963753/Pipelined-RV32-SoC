@@ -12,18 +12,24 @@
 
 import AXI4_PKG::*;
 
+// Stores below POSTED_BYTES must never fail. They are complete as soon as the
+// request is accepted, which CPU_REQ_POSTED reports, and get no response. All
+// other stores wait for the AXI4 response, so their error is still precise.
 module D_Cache #(
     parameter int DATA_W = 32,
     parameter int ADDR_W = 32,
     parameter int ID_W = 4,
     parameter int SET = 64,
-    parameter int BLOCK_WORD_SIZE = 8
+    parameter int BLOCK_WORD_SIZE = 8,
+    parameter int STORE_DEPTH = 8,
+    parameter logic [ADDR_W:0] POSTED_BYTES = '0
 ) (
     input logic ACLK,
     input logic ARESETn,
 
     input logic CPU_REQ_VALID,
     output logic CPU_REQ_READY,
+    output logic CPU_REQ_POSTED,
     input logic [ADDR_W-1:0] CPU_REQ_ADDR,
     input logic CPU_REQ_WRITE,
     input logic [DATA_W-1:0] CPU_REQ_WDATA,
@@ -32,6 +38,7 @@ module D_Cache #(
     input logic CPU_RSP_READY,
     output logic [DATA_W-1:0] CPU_RSP_DATA,
     output logic CPU_RSP_ERROR,
+    output logic WRITE_IDLE, // Every accepted store has reached memory
 
     input logic INVALIDATE_VALID,
     output logic INVALIDATE_READY,
@@ -89,115 +96,108 @@ module D_Cache #(
     localparam int REFILL_CNT_W = $clog2(BLOCK_WORD_SIZE);
     localparam int CACHE_WORDS = SET * BLOCK_WORD_SIZE;
     localparam int CACHE_WORD_ADDR_W = $clog2(CACHE_WORDS);
-    localparam logic [1:0] AXI_BURST_INCR = 2'b01;
     localparam logic [REFILL_CNT_W-1:0] LAST_BEAT = BLOCK_WORD_SIZE - 1;
 
-    typedef enum logic [2:0] {
-        LOOKUP,
-        SEND_AW_W,
-        WAIT_B,
+    typedef enum logic [1:0] {
+        IDLE,
+        STORE_WAIT,
         SEND_AR,
         REFILL
     } state_t;
 
+    //=============================================================
+    //                     Signal Declaration
+    //=============================================================
     state_t state;
 
-    logic [DATA_W-1:0] data_way0 [0:CACHE_WORDS-1];
-    logic [DATA_W-1:0] data_way1 [0:CACHE_WORDS-1];
+    // Cache arrays
     logic [TAG_W-1:0] tag_way0 [0:SET-1];
     logic [TAG_W-1:0] tag_way1 [0:SET-1];
     logic valid_array [0:WAY_COUNT-1][0:SET-1];
     logic lru_array [0:SET-1];
+    logic [WAY_COUNT-1:0] array_write;
+    logic [STRB_W-1:0] array_write_strb;
+    logic [CACHE_WORD_ADDR_W-1:0] array_write_addr;
+    logic [DATA_W-1:0] array_write_data;
 
-    logic lookup_valid;
-    logic [ADDR_W-1:0] lookup_addr;
-    logic lookup_write;
-    logic [DATA_W-1:0] lookup_wdata;
-    logic [STRB_W-1:0] lookup_wstrb;
-    logic lookup_hit;
-    logic lookup_hit_way;
-    logic [INDEX_W-1:0] lookup_index;
-    logic [TAG_W-1:0] lookup_tag;
-    logic [WORD_OFFSET_W-1:0] lookup_word;
-    logic [CACHE_WORD_ADDR_W-1:0] lookup_data_addr;
-    logic [DATA_W-1:0] merged_write_data;
+    // Request lookup
+    logic [INDEX_W-1:0] request_index;
+    logic [TAG_W-1:0] request_tag;
+    logic [WORD_OFFSET_W-1:0] request_word;
+    logic [CACHE_WORD_ADDR_W-1:0] request_data_addr;
+    logic [DATA_W-1:0] request_data_way0;
+    logic [DATA_W-1:0] request_data_way1;
+    logic request_hit;
+    logic request_hit_way;
+    logic request_posted;
+    logic request_fire;
+    logic load_fire;
+    logic store_fire;
+    logic invalidate_fire;
+    logic victim_way;
 
+    // Response
     logic response_valid;
     logic [DATA_W-1:0] response_data;
     logic response_error;
     logic response_slot_ready;
 
-    logic [ADDR_W-1:0] write_addr;
-    logic [DATA_W-1:0] write_data;
-    logic [STRB_W-1:0] write_strb;
-    logic write_hit;
-    logic write_hit_way;
-    logic [INDEX_W-1:0] write_index;
-    logic [CACHE_WORD_ADDR_W-1:0] write_data_addr;
-    logic [DATA_W-1:0] write_cache_data;
-    logic aw_done;
-    logic w_done;
+    // Accepted store
+    logic store_valid;
+    logic store_posted;
+    logic [ADDR_W-1:0] store_addr;
+    logic [DATA_W-1:0] store_data;
+    logic [STRB_W-1:0] store_strb;
+    logic store_hit;
+    logic store_hit_way;
+    logic [CACHE_WORD_ADDR_W-1:0] store_data_addr;
+    logic store_commit;
+    logic store_overlap;
 
+    // Store buffer
+    logic buffer_space;
+    logic buffer_empty;
+    logic buffer_match;
+    logic buffer_done;
+    logic buffer_error;
+
+    // Refill
     logic [ADDR_W-1:0] miss_line_addr;
     logic [INDEX_W-1:0] miss_index;
     logic [TAG_W-1:0] miss_tag;
     logic [WORD_OFFSET_W-1:0] miss_word;
-    logic victim_way;
     logic refill_way;
     logic [REFILL_CNT_W-1:0] refill_count;
     logic refill_failed;
     logic [DATA_W-1:0] refill_response_data;
-    logic [CACHE_WORD_ADDR_W-1:0] refill_data_addr;
-
-    logic cpu_request_fire;
-    logic load_hit_complete;
-    logic load_miss_start;
-    logic store_start;
-    logic invalidate_fire;
-    logic aw_fire;
-    logic w_fire;
-    logic b_fire;
     logic ar_fire;
     logic r_fire;
     logic current_beat_good;
     logic current_last_good;
-    logic refill_write;
     logic refill_commit;
-    logic store_commit;
-    logic [WAY_COUNT-1:0] array_write;
-    logic [CACHE_WORD_ADDR_W-1:0] array_write_addr;
-    logic [DATA_W-1:0] array_write_data;
 
     //=============================================================
-    //                       Lookup Datapath
+    //                        Request Lookup
     //=============================================================
-    assign lookup_index = lookup_addr[OFFSET_W+INDEX_W-1:OFFSET_W];
-    assign lookup_tag = lookup_addr[ADDR_W-1:OFFSET_W+INDEX_W];
-    assign lookup_word = lookup_addr[OFFSET_W-1:BYTE_LSB];
-    assign lookup_data_addr = {lookup_index, lookup_word};
-    assign victim_way = (!valid_array[0][lookup_index])? 1'b0 :
-                        (!valid_array[1][lookup_index])? 1'b1 : lru_array[lookup_index];
+    assign request_index = CPU_REQ_ADDR[OFFSET_W+INDEX_W-1:OFFSET_W];
+    assign request_tag = CPU_REQ_ADDR[ADDR_W-1:OFFSET_W+INDEX_W];
+    assign request_word = CPU_REQ_ADDR[OFFSET_W-1:BYTE_LSB];
+    assign request_data_addr = {request_index, request_word};
+    assign request_posted = CPU_REQ_WRITE && ({1'b0, CPU_REQ_ADDR} < POSTED_BYTES);
+    assign victim_way = (!valid_array[0][request_index])? 1'b0 :
+                        (!valid_array[1][request_index])? 1'b1 : lru_array[request_index];
 
     always_comb begin : HIT_LOOKUP
-        lookup_hit = 1'b0;
-        lookup_hit_way = 1'b0;
+        request_hit = 1'b0;
+        request_hit_way = 1'b0;
 
-        if(valid_array[0][lookup_index] && (tag_way0[lookup_index] == lookup_tag)) begin
-            lookup_hit = 1'b1;
-            lookup_hit_way = 1'b0;
+        if(valid_array[0][request_index] && (tag_way0[request_index] == request_tag)) begin
+            request_hit = 1'b1;
+            request_hit_way = 1'b0;
         end
-        else if(valid_array[1][lookup_index] && (tag_way1[lookup_index] == lookup_tag)) begin
-            lookup_hit = 1'b1;
-            lookup_hit_way = 1'b1;
-        end
-    end
-
-    always_comb begin : WRITE_MERGE
-        if(lookup_hit_way) merged_write_data = data_way1[lookup_data_addr];
-        else merged_write_data = data_way0[lookup_data_addr];
-
-        for(int byte_idx = 0; byte_idx < STRB_W; byte_idx++) begin
-            if(lookup_wstrb[byte_idx]) merged_write_data[byte_idx*8 +: 8] = lookup_wdata[byte_idx*8 +: 8];
+        else if(valid_array[1][request_index] && (tag_way1[request_index] == request_tag)) begin
+            request_hit = 1'b1;
+            request_hit_way = 1'b1;
         end
     end
 
@@ -205,81 +205,136 @@ module D_Cache #(
     //                    CPU Ready-Valid Interface
     //=============================================================
     assign response_slot_ready = !response_valid || CPU_RSP_READY;
-    assign load_hit_complete = (state == LOOKUP) && lookup_valid &&
-                               !lookup_write && lookup_hit && response_slot_ready;
-    assign load_miss_start = (state == LOOKUP) && lookup_valid &&
-                             !lookup_write && !lookup_hit && response_slot_ready;
-    assign store_start = (state == LOOKUP) && lookup_valid && lookup_write &&
-                         response_slot_ready;
-    assign CPU_REQ_READY = (state == LOOKUP) && !INVALIDATE_VALID &&
-                           (!lookup_valid || load_hit_complete);
-    assign cpu_request_fire = CPU_REQ_VALID && CPU_REQ_READY;
+
+    // The store in front writes the arrays in this cycle, so a load of the same
+    // word has to wait for the next one.
+    assign store_overlap = store_valid && store_hit && (store_data_addr == request_data_addr);
+
+    always_comb begin
+        CPU_REQ_READY = (state == IDLE) && !INVALIDATE_VALID && response_slot_ready;
+        if(request_posted) CPU_REQ_READY = CPU_REQ_READY && buffer_space;
+        else if(CPU_REQ_WRITE) CPU_REQ_READY = CPU_REQ_READY && WRITE_IDLE;
+        else CPU_REQ_READY = CPU_REQ_READY && !store_overlap;
+    end
+
+    assign request_fire = CPU_REQ_VALID && CPU_REQ_READY;
+    assign load_fire = request_fire && !CPU_REQ_WRITE;
+    assign store_fire = request_fire && CPU_REQ_WRITE;
+    assign CPU_REQ_POSTED = request_fire && request_posted;
 
     assign CPU_RSP_VALID = response_valid;
     assign CPU_RSP_DATA = response_data;
     assign CPU_RSP_ERROR = response_error;
 
-    assign INVALIDATE_READY = (state == LOOKUP) && !lookup_valid &&
-                              !response_valid;
+    assign WRITE_IDLE = !store_valid && buffer_empty;
+    assign INVALIDATE_READY = (state == IDLE) && !response_valid && WRITE_IDLE;
     assign invalidate_fire = INVALIDATE_VALID && INVALIDATE_READY;
 
     //=============================================================
-    //                         AXI Channels
+    //                         Store Buffer
     //=============================================================
-    assign AW_ID = '0;
-    assign AW_ADDR = write_addr;
-    assign AW_LEN = 8'd0;
-    assign AW_SIZE = BYTE_LSB;
-    assign AW_BURST = AXI_BURST_INCR;
-    assign AW_LOCK = 1'b0;
-    assign AW_CACHE = 4'b0000;
-    assign AW_PROT = 3'b000;
-    assign AW_QOS = 4'b0000;
-    assign AW_VALID = (state == SEND_AW_W) && !aw_done;
+    Store_Buffer #(
+        .DATA_W(DATA_W),
+        .ADDR_W(ADDR_W),
+        .ID_W(ID_W),
+        .DEPTH(STORE_DEPTH),
+        .INDEX_LSB(OFFSET_W),
+        .INDEX_W(INDEX_W)
+    ) u_store_buffer (
+        .ACLK(ACLK),
+        .ARESETn(ARESETn),
+        .PUSH_VALID(store_valid),
+        .PUSH_ADDR(store_addr),
+        .PUSH_DATA(store_data),
+        .PUSH_STRB(store_strb),
+        .CHECK_INDEX(miss_index),
+        .SPACE(buffer_space),
+        .EMPTY(buffer_empty),
+        .INDEX_MATCH(buffer_match),
+        .DONE(buffer_done),
+        .ERROR(buffer_error),
+        .AW_ID(AW_ID),
+        .AW_ADDR(AW_ADDR),
+        .AW_LEN(AW_LEN),
+        .AW_SIZE(AW_SIZE),
+        .AW_BURST(AW_BURST),
+        .AW_LOCK(AW_LOCK),
+        .AW_CACHE(AW_CACHE),
+        .AW_PROT(AW_PROT),
+        .AW_QOS(AW_QOS),
+        .AW_VALID(AW_VALID),
+        .AW_READY(AW_READY),
+        .W_DATA(W_DATA),
+        .W_STRB(W_STRB),
+        .W_LAST(W_LAST),
+        .W_VALID(W_VALID),
+        .W_READY(W_READY),
+        .B_ID(B_ID),
+        .B_RESP(B_RESP),
+        .B_VALID(B_VALID),
+        .B_READY(B_READY)
+    );
 
-    assign W_DATA = write_data;
-    assign W_STRB = write_strb;
-    assign W_LAST = 1'b1;
-    assign W_VALID = (state == SEND_AW_W) && !w_done;
-    assign B_READY = (state == WAIT_B);
-
+    //=============================================================
+    //                      AXI4 Read Channels
+    //=============================================================
     assign AR_ID = '0;
     assign AR_ADDR = miss_line_addr;
     assign AR_LEN = BLOCK_WORD_SIZE - 1;
     assign AR_SIZE = BYTE_LSB;
-    assign AR_BURST = AXI_BURST_INCR;
+    assign AR_BURST = 2'b01;
     assign AR_LOCK = 1'b0;
     assign AR_CACHE = 4'b0000;
     assign AR_PROT = 3'b000;
     assign AR_QOS = 4'b0000;
-    assign AR_VALID = (state == SEND_AR);
+    // No store is accepted during a miss, so this stays high until AR_READY.
+    assign AR_VALID = (state == SEND_AR) && !buffer_match;
     assign R_READY = (state == REFILL);
 
-    assign aw_fire = AW_VALID && AW_READY;
-    assign w_fire = W_VALID && W_READY;
-    assign b_fire = B_VALID && B_READY;
     assign ar_fire = AR_VALID && AR_READY;
     assign r_fire = R_VALID && R_READY;
     assign current_beat_good = (R_ID == AR_ID) && (R_RESP == AXI_OKAY);
     assign current_last_good = R_LAST == (refill_count == LAST_BEAT);
-    assign refill_data_addr = {miss_index, refill_count};
-    assign refill_write = r_fire && current_beat_good;
     assign refill_commit = r_fire && R_LAST && !refill_failed &&
                            current_beat_good && current_last_good;
 
     //=============================================================
     //                         Cache Arrays
     //=============================================================
-    assign store_commit = b_fire && (B_ID == AW_ID) && (B_RESP == AXI_OKAY) && write_hit;
-    assign array_write[0] = (refill_write && !refill_way) || (store_commit && !write_hit_way);
-    assign array_write[1] = (refill_write && refill_way) || (store_commit && write_hit_way);
-    assign array_write_addr = (state == REFILL)? refill_data_addr : write_data_addr;
-    assign array_write_data = (state == REFILL)? R_DATA : write_cache_data;
+    assign store_commit = store_hit && ((store_posted)? store_valid :
+                          ((state == STORE_WAIT) && buffer_done && !buffer_error));
 
-    // Kept out of the reset block so that the arrays map to distributed RAM.
-    always_ff @(posedge ACLK) begin : CACHE_ARRAYS
-        if(array_write[0]) data_way0[array_write_addr] <= array_write_data;
-        if(array_write[1]) data_way1[array_write_addr] <= array_write_data;
+    always_comb begin
+        array_write = '0;
+        array_write_strb = store_strb;
+        array_write_addr = store_data_addr;
+        array_write_data = store_data;
+        if(state == REFILL) begin
+            array_write[refill_way] = r_fire && current_beat_good;
+            array_write_strb = '1;
+            array_write_addr = {miss_index, refill_count};
+            array_write_data = R_DATA;
+        end
+        else array_write[store_hit_way] = store_commit;
+    end
+
+    // One array per byte, and no reset, so that they map to distributed RAM.
+    generate
+        for(genvar b = 0; b < STRB_W; b++) begin : BYTE_LANE
+            logic [7:0] data_way0 [0:CACHE_WORDS-1];
+            logic [7:0] data_way1 [0:CACHE_WORDS-1];
+
+            always_ff @(posedge ACLK) begin
+                if(array_write[0] && array_write_strb[b]) data_way0[array_write_addr] <= array_write_data[b*8 +: 8];
+                if(array_write[1] && array_write_strb[b]) data_way1[array_write_addr] <= array_write_data[b*8 +: 8];
+            end
+
+            assign request_data_way0[b*8 +: 8] = data_way0[request_data_addr];
+            assign request_data_way1[b*8 +: 8] = data_way1[request_data_addr];
+        end
+    endgenerate
+
+    always_ff @(posedge ACLK) begin : TAG_ARRAYS
         if(refill_commit && !refill_way) tag_way0[miss_index] <= miss_tag;
         if(refill_commit && refill_way) tag_way1[miss_index] <= miss_tag;
     end
@@ -289,25 +344,18 @@ module D_Cache #(
     //=============================================================
     always_ff @(posedge ACLK or negedge ARESETn) begin : CACHE_CONTROL
         if(!ARESETn) begin
-            state <= LOOKUP;
-            lookup_valid <= 1'b0;
-            lookup_addr <= '0;
-            lookup_write <= 1'b0;
-            lookup_wdata <= '0;
-            lookup_wstrb <= '0;
+            state <= IDLE;
             response_valid <= 1'b0;
             response_data <= '0;
             response_error <= 1'b0;
-            write_addr <= '0;
-            write_data <= '0;
-            write_strb <= '0;
-            write_hit <= 1'b0;
-            write_hit_way <= 1'b0;
-            write_index <= '0;
-            write_data_addr <= '0;
-            write_cache_data <= '0;
-            aw_done <= 1'b0;
-            w_done <= 1'b0;
+            store_valid <= 1'b0;
+            store_posted <= 1'b0;
+            store_addr <= '0;
+            store_data <= '0;
+            store_strb <= '0;
+            store_hit <= 1'b0;
+            store_hit_way <= 1'b0;
+            store_data_addr <= '0;
             miss_line_addr <= '0;
             miss_index <= '0;
             miss_tag <= '0;
@@ -326,8 +374,21 @@ module D_Cache #(
         else begin
             if(response_valid && CPU_RSP_READY) response_valid <= 1'b0;
 
+            store_valid <= store_fire;
+            if(store_fire) begin
+                store_posted <= request_posted;
+                store_addr <= CPU_REQ_ADDR;
+                store_data <= CPU_REQ_WDATA;
+                store_strb <= CPU_REQ_WSTRB;
+                store_hit <= request_hit;
+                store_hit_way <= request_hit_way;
+                store_data_addr <= request_data_addr;
+            end
+
+            if(store_commit) lru_array[store_data_addr[WORD_OFFSET_W +: INDEX_W]] <= ~store_hit_way;
+
             case(state)
-                LOOKUP: begin
+                IDLE: begin
                     if(invalidate_fire) begin
                         for(int set_idx = 0; set_idx < SET; set_idx++) begin
                             valid_array[0][set_idx] <= 1'b0;
@@ -336,82 +397,40 @@ module D_Cache #(
                         end
                     end
 
-                    if(load_hit_complete) begin
-                        response_valid <= 1'b1;
+                    if(store_fire && !request_posted) state <= STORE_WAIT;
+
+                    if(load_fire) begin
+                        response_data <= (request_hit_way)? request_data_way1 : request_data_way0;
                         response_error <= 1'b0;
-                        lru_array[lookup_index] <= ~lookup_hit_way;
-
-                        if(lookup_hit_way) response_data <= data_way1[lookup_data_addr];
-                        else response_data <= data_way0[lookup_data_addr];
-
-                        if(cpu_request_fire) begin
-                            lookup_valid <= 1'b1;
-                            lookup_addr <= CPU_REQ_ADDR;
-                            lookup_write <= CPU_REQ_WRITE;
-                            lookup_wdata <= CPU_REQ_WDATA;
-                            lookup_wstrb <= CPU_REQ_WSTRB;
-                        end
-                        else lookup_valid <= 1'b0;
-                    end
-                    else if(load_miss_start) begin
-                        lookup_valid <= 1'b0;
                         miss_line_addr <= {
-                            lookup_addr[ADDR_W-1:OFFSET_W],
+                            CPU_REQ_ADDR[ADDR_W-1:OFFSET_W],
                             {OFFSET_W{1'b0}}
                         };
-                        miss_index <= lookup_index;
-                        miss_tag <= lookup_tag;
-                        miss_word <= lookup_word;
+                        miss_index <= request_index;
+                        miss_tag <= request_tag;
+                        miss_word <= request_word;
                         refill_way <= victim_way;
-                        // A failed refill leaves partial data behind, so the old line must already be gone.
-                        valid_array[victim_way][lookup_index] <= 1'b0;
                         refill_count <= '0;
                         refill_failed <= 1'b0;
-                        refill_response_data <= '0;
-                        state <= SEND_AR;
-                    end
-                    else if(store_start) begin
-                        lookup_valid <= 1'b0;
-                        write_addr <= {
-                            lookup_addr[ADDR_W-1:BYTE_LSB],
-                            {BYTE_LSB{1'b0}}
-                        };
-                        write_data <= lookup_wdata;
-                        write_strb <= lookup_wstrb;
-                        write_hit <= lookup_hit;
-                        write_hit_way <= lookup_hit_way;
-                        write_index <= lookup_index;
-                        write_data_addr <= lookup_data_addr;
-                        write_cache_data <= merged_write_data;
-                        aw_done <= 1'b0;
-                        w_done <= 1'b0;
-                        state <= SEND_AW_W;
-                    end
-                    else if(!lookup_valid && cpu_request_fire) begin
-                        lookup_valid <= 1'b1;
-                        lookup_addr <= CPU_REQ_ADDR;
-                        lookup_write <= CPU_REQ_WRITE;
-                        lookup_wdata <= CPU_REQ_WDATA;
-                        lookup_wstrb <= CPU_REQ_WSTRB;
+
+                        if(request_hit) begin
+                            response_valid <= 1'b1;
+                            lru_array[request_index] <= ~request_hit_way;
+                        end
+                        else begin
+                            // A failed refill leaves partial data behind, so the old line must already be gone.
+                            valid_array[victim_way][request_index] <= 1'b0;
+                            state <= SEND_AR;
+                        end
                     end
                 end
 
-                SEND_AW_W: begin
-                    if(aw_fire) aw_done <= 1'b1;
-                    if(w_fire) w_done <= 1'b1;
-
-                    if((aw_done || aw_fire) && (w_done || w_fire)) state <= WAIT_B;
-                end
-
-                WAIT_B: begin
-                    if(b_fire) begin
+                STORE_WAIT: begin
+                    if(buffer_done) begin
                         response_valid <= 1'b1;
                         response_data <= '0;
-                        response_error <= (B_ID != AW_ID) || (B_RESP != AXI_OKAY);
-
-                        if(store_commit) lru_array[write_index] <= ~write_hit_way;
-
-                        state <= LOOKUP;
+                        response_error <= buffer_error;
+                        state <= IDLE;
                     end
                 end
 
@@ -427,7 +446,7 @@ module D_Cache #(
 
                         if(R_LAST) begin
                             response_valid <= 1'b1;
-                            state <= LOOKUP;
+                            state <= IDLE;
 
                             if(refill_commit) begin
                                 response_error <= 1'b0;
@@ -446,11 +465,7 @@ module D_Cache #(
                     end
                 end
 
-                default: begin
-                    state <= LOOKUP;
-                    lookup_valid <= 1'b0;
-                    response_valid <= 1'b0;
-                end
+                default: state <= IDLE;
             endcase
         end
     end

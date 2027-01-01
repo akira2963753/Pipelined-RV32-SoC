@@ -106,7 +106,8 @@ def main():
     failed = 0
     for name in PROGRAMS:
         status, log = actual[name]
-        violations = len(re.findall(r'violation', log, re.I))
+        # Match the full message: a crash of xsim on exit prints ACCESS_VIOLATION.
+        violations = len(re.findall(r'timing violation in scope', log, re.I))
         same = expected[name][0] == status == 'PASS' and \
             (rtl / f'{name}.dump').read_bytes() == (folder / f'{name}.dump').read_bytes()
         passed = same and not violations

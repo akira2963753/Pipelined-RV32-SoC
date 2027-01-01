@@ -16,7 +16,8 @@ import AXI4_PKG::*;
 import CPU_PKG::*;
 
 module RISCV_CPU #(
-    parameter logic [31:0] RESET_VECTOR = 32'h0000_0000
+    parameter logic [31:0] RESET_VECTOR = 32'h0000_0000,
+    parameter logic [32:0] MEM_BYTES = 33'd196608
 ) (
     input ACLK,
     input ARESETn,
@@ -154,9 +155,11 @@ module RISCV_CPU #(
     logic access_ready;
     logic d_req_valid;
     logic d_req_ready;
+    logic d_req_posted;
     logic d_rsp_valid;
     logic [31:0] d_rsp_data;
     logic d_rsp_error;
+    logic d_write_idle;
     logic [31:0] store_data;
     logic [3:0] store_strb;
     logic [31:0] load_data;
@@ -260,7 +263,7 @@ module RISCV_CPU #(
         .CPU_RSP_READY(i_rsp_ready),
         .CPU_RSP_DATA(i_rsp_data),
         .CPU_RSP_ERROR(i_rsp_error),
-        .INVALIDATE_VALID(fetch_hold),
+        .INVALIDATE_VALID(fetch_hold && d_write_idle),
         .INVALIDATE_READY(i_invalidate_ready),
         .AR_ID(I_AR_ID),
         .AR_ADDR(I_AR_ADDR),
@@ -506,6 +509,10 @@ module RISCV_CPU #(
         end
         else begin
             if(d_req_valid && d_req_ready) mem_issued <= 1'b1;
+            if(d_req_posted) begin
+                mem_done <= 1'b1;
+                mem_error <= 1'b0;
+            end
             if(d_rsp_valid) begin
                 mem_done <= 1'b1;
                 mem_error <= d_rsp_error;
@@ -514,14 +521,14 @@ module RISCV_CPU #(
         end
     end
 
-    assign access_ready = mem_done || d_rsp_valid;
+    assign access_ready = mem_done || d_rsp_valid || d_req_posted;
     assign access_error = mem_access && ((mem_done)? mem_error : (d_rsp_valid && d_rsp_error));
     assign access_rdata = (mem_done)? mem_rdata : d_rsp_data;
 
     always_comb begin
         mem_ready = 1'b1;
         if(mem_access) mem_ready = access_ready;
-        else if(fetch_hold) mem_ready = i_invalidate_ready;
+        else if(fetch_hold) mem_ready = i_invalidate_ready && d_write_idle;
     end
 
     SDU u_store_data_unit (
@@ -537,12 +544,15 @@ module RISCV_CPU #(
         .ADDR_W(`ADDR_W),
         .ID_W(`AXI_ID_W),
         .SET(`SET_NUM),
-        .BLOCK_WORD_SIZE(`BLOCK_WORD_SIZE)
+        .BLOCK_WORD_SIZE(`BLOCK_WORD_SIZE),
+        .STORE_DEPTH(`STORE_DEPTH),
+        .POSTED_BYTES(MEM_BYTES)
     ) u_d_cache (
         .ACLK(ACLK),
         .ARESETn(ARESETn),
         .CPU_REQ_VALID(d_req_valid),
         .CPU_REQ_READY(d_req_ready),
+        .CPU_REQ_POSTED(d_req_posted),
         .CPU_REQ_ADDR(mem_packet.result),
         .CPU_REQ_WRITE(mem_packet.ctrl.mem_write),
         .CPU_REQ_WDATA(store_data),
@@ -551,6 +561,7 @@ module RISCV_CPU #(
         .CPU_RSP_READY(1'b1),
         .CPU_RSP_DATA(d_rsp_data),
         .CPU_RSP_ERROR(d_rsp_error),
+        .WRITE_IDLE(d_write_idle),
         .INVALIDATE_VALID(1'b0),
         .INVALIDATE_READY(),
         .AW_ID(D_AW_ID),
