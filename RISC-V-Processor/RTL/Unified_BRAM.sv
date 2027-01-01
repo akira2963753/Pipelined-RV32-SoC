@@ -51,13 +51,12 @@ module Unified_BRAM #(
         for(genvar b = 0; b < BANKS; b++) begin : BANK
             (* ram_style = "block" *) logic [31:0] mem [0:BANK_DEPTH-1];
 
+            // One file per bank, <INIT_FILE>_<bank>.hex: Vivado ignores initial
+            // contents that are copied from another array.
             if(INIT_FILE != "") begin : INIT
-                logic [31:0] image [0:DEPTH-1];
+                localparam logic [7:0] BANK_DIGIT = "0" + b;
 
-                initial begin
-                    $readmemh(INIT_FILE, image);
-                    for(int i = 0; i < BANK_DEPTH; i++) mem[i] = image[b*BANK_DEPTH+i];
-                end
+                initial $readmemh({INIT_FILE, "_", BANK_DIGIT, ".hex"}, mem);
             end
 
             always_ff @(posedge clk) begin

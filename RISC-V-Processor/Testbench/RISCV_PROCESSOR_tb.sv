@@ -60,7 +60,8 @@ module RISCV_PROCESSOR_tb #(
         RISCV_PROCESSOR u_dut (
             .ACLK(ACLK),
             .ARESETn(ARESETn),
-            .PC_OUT(PC_OUT)
+            .PC_OUT(PC_OUT),
+            .UART_TXD()
         );
     `else
         RISCV_PROCESSOR #(
@@ -69,7 +70,8 @@ module RISCV_PROCESSOR_tb #(
         ) u_dut (
             .ACLK(ACLK),
             .ARESETn(ARESETn),
-            .PC_OUT(PC_OUT)
+            .PC_OUT(PC_OUT),
+            .UART_TXD()
         );
     `endif
 

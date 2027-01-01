@@ -3,11 +3,22 @@ Flatten a hierarchical Vivado timing netlist and its SDF file into one module.
 
 xsim 2025.1 reports a successful annotation but applies wrong INTERCONNECT
 delays to cells below the top level: a load can get no delay, or the delay of
-another load of the same net. In a flat netlist every load gets its own delay.
+another load of the same net. In a flat netlist every single-bit pin gets its
+own delay. Pins of a bus port (block RAM addresses and data, CARRY8, DSP) still
+get none, so each of them is driven through a WIRE_DELAY cell with the SDF value.
 Cells, parameters, connections and delay values are not changed.
 """
 
 import re
+
+WIRE_DELAY = '''module WIRE_DELAY(input in, output reg out);
+  parameter DELAY = 0;
+  initial forever begin
+    out <= #(DELAY) in;
+    @(in);
+  end
+endmodule
+'''
 
 ID = r'(?:\\\S+\s|[A-Za-z_][\w$]*)'
 
@@ -161,6 +172,21 @@ def flat(name):
     return name.replace('\\/', '__').replace('/', '__')
 
 
+def bus_delays(sdf):
+    """Return {(cell, port, bit): delay} for the bus pins with a maximum delay above zero."""
+    delays = {}
+    pattern = r'\(INTERCONNECT \S+ (\S+)/(\w+)\[(\d+)\] \(([^)]*)\) \(([^)]*)\)\)'
+    for cell, port, bit, rise, fall in re.findall(pattern, sdf):
+        if rise != fall:
+            raise SystemExit(f'different rise and fall delays at {cell}/{port}[{bit}]')
+        delay = float(rise.split(':')[-1])
+        if delay:
+            delays[cell.replace('\\', ''), port, int(bit)] = delay
+    if not delays:
+        raise SystemExit('no bus pin delays in the SDF file')
+    return delays
+
+
 def flatten(netlist_path, sdf_path, folder, top):
     """Write netlist.v and netlist.sdf in the folder and return the Flattener."""
     text = netlist_path.read_text(encoding='utf-8')
@@ -173,9 +199,27 @@ def flatten(netlist_path, sdf_path, folder, top):
 
     vectors, directions, _, _ = design.modules[top]
     lines = []
+    delays = bus_delays(sdf)
+    delayed = []
+
+    def pin(name, port, index, bit):
+        """Return the net at a load pin, behind its own delay cell if it needs one."""
+        delay = delays.pop((name.replace('\\', ''), port, index), None)
+        if delay is None:
+            return design.net(bit)
+        delayed.append(f'  wire d{len(delayed)};\n  WIRE_DELAY #(.DELAY({delay})) \\delay{len(delayed)} '
+                       f'(.in({design.net(bit)}), .out(d{len(delayed)}));\n')
+        return f'd{len(delayed) - 1}'
+
     for kind, parameters, name, ports in design.cells:
-        connections = ', '.join(f'.{port}({{{", ".join(map(design.net, bits))}}})' if bits else f'.{port}()' for port, bits in ports)
+        connections = []
+        for port, bits in ports:
+            nets = [pin(name, port, len(bits) - 1 - position, bit) for position, bit in enumerate(bits)]
+            connections.append(f'.{port}({{{", ".join(nets)}}})' if bits else f'.{port}()')
+        connections = ', '.join(connections)
         lines.append(f'  {kind} {f"#({parameters}) " if parameters else ""}\\{flat(name)} ({connections});\n')
+    if delays:
+        raise SystemExit(f'{len(delays)} bus pin delays have no pin in the netlist')
     ports = []
     for name, direction in directions.items():
         size = f'[{vectors[name][0]}:{vectors[name][1]}] ' if vectors[name] else ''
@@ -185,9 +229,11 @@ def flatten(netlist_path, sdf_path, folder, top):
     wires = ''.join(f'  wire n{number};\n' for number in range(len(design.numbers)))
     glbl = re.search(r'^module glbl\b.*?^endmodule\n', text, re.M | re.S)[0]
     (folder / 'netlist.v').write_text(
-        f'`timescale 1ps/1ps\nmodule {top}({", ".join(ports)});\n{wires}{"".join(lines)}'
-        f'  initial $sdf_annotate("netlist.sdf",,,,"tool_control");\nendmodule\n{glbl}', encoding='utf-8')
+        f'`timescale 1ps/1ps\nmodule {top}({", ".join(ports)});\n{wires}{"".join(delayed)}{"".join(lines)}'
+        f'  initial $sdf_annotate("netlist.sdf",,,,"tool_control");\nendmodule\n{WIRE_DELAY}{glbl}', encoding='utf-8')
 
+    # The delay cells replace these entries.
+    sdf = re.sub(r'[^\n]*\(INTERCONNECT \S+ \S+\[\d+\] [^\n]*\n', '', sdf)
     sdf = re.sub(r'\(INSTANCE (\S+)\)', lambda match: f'(INSTANCE {flat(match[1])})', sdf)
 
     def rename(match):
@@ -197,5 +243,5 @@ def flatten(netlist_path, sdf_path, folder, top):
             ends.append(f'{flat(cell)}/{port}')
         return f'(INTERCONNECT {ends[0]} {ends[1]} '
     (folder / 'netlist.sdf').write_text(re.sub(r'\(INTERCONNECT (\S+) (\S+) ', rename, sdf), encoding='utf-8')
-    print(f'flattened {len(design.cells)} cells, {count} SDF interconnects match')
+    print(f'flattened {len(design.cells)} cells, {count} SDF interconnects match, {len(delayed)} bus pin delays')
     return design

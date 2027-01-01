@@ -17,12 +17,14 @@ import AXI4_PKG::*;
 module RISCV_PROCESSOR #(
     parameter int MEM_DEPTH = `BRAM_DEPTH,
     parameter MEM_INIT_FILE = "",
-    parameter logic [31:0] RESET_VECTOR = 32'h0000_0000
+    parameter logic [31:0] RESET_VECTOR = 32'h0000_0000,
+    parameter int UART_CLKS_PER_BIT = 2170 // 115200 baud at 250 MHz
 ) (
     input ACLK,
     input ARESETn,
 
-    output logic [`PC_WIDTH-1:0] PC_OUT
+    output logic [`PC_WIDTH-1:0] PC_OUT,
+    output logic UART_TXD
 );
 
     localparam int MEM_ADDR_W = $clog2(MEM_DEPTH);
@@ -91,6 +93,19 @@ module RISCV_PROCESSOR #(
     logic D_R_LAST;
     logic D_R_VALID;
     logic D_R_READY;
+
+    // Write channel routing: UART or memory
+    logic uart_select;
+    logic bus_aw_ready;
+    logic bus_w_ready;
+    logic [`AXI_ID_W-1:0] bus_b_id;
+    resp_type bus_b_resp;
+    logic bus_b_valid;
+    logic uart_aw_ready;
+    logic uart_w_ready;
+    logic [`AXI_ID_W-1:0] uart_b_id;
+    resp_type uart_b_resp;
+    logic uart_b_valid;
 
     // Unified memory
     logic i_mem_en;
@@ -235,6 +250,39 @@ module RISCV_PROCESSOR #(
     );
 
     //=============================================================
+    //                     Data Write Routing
+    //=============================================================
+    // The D-Cache has one write in flight and holds its address until the
+    // response, so the address alone also routes W and B. Loads always go to the
+    // memory bus, which answers the UART address with a decode error.
+    assign uart_select = (D_AW_ADDR == `UART_ADDR);
+    assign D_AW_READY = (uart_select)? uart_aw_ready : bus_aw_ready;
+    assign D_W_READY = (uart_select)? uart_w_ready : bus_w_ready;
+    assign D_B_ID = (uart_select)? uart_b_id : bus_b_id;
+    assign D_B_RESP = (uart_select)? uart_b_resp : bus_b_resp;
+    assign D_B_VALID = (uart_select)? uart_b_valid : bus_b_valid;
+
+    AXI4_UART #(
+        .CLKS_PER_BIT(UART_CLKS_PER_BIT),
+        .ID_W(`AXI_ID_W)
+    ) u_uart (
+        .ACLK(ACLK),
+        .ARESETn(core_rst_n),
+        .AW_ID(D_AW_ID),
+        .AW_VALID(D_AW_VALID && uart_select),
+        .W_DATA(D_W_DATA[7:0]),
+        .W_STRB(D_W_STRB[0]),
+        .W_VALID(D_W_VALID && uart_select),
+        .B_READY(D_B_READY && uart_select),
+        .AW_READY(uart_aw_ready),
+        .W_READY(uart_w_ready),
+        .B_ID(uart_b_id),
+        .B_RESP(uart_b_resp),
+        .B_VALID(uart_b_valid),
+        .UART_TXD(UART_TXD)
+    );
+
+    //=============================================================
     //                        Data AXI4 Bus
     //=============================================================
     AXI4_Bus #(
@@ -254,17 +302,17 @@ module RISCV_PROCESSOR #(
         .AW_CACHE(D_AW_CACHE),
         .AW_PROT(D_AW_PROT),
         .AW_QOS(D_AW_QOS),
-        .AW_VALID(D_AW_VALID),
-        .AW_READY(D_AW_READY),
+        .AW_VALID(D_AW_VALID && !uart_select),
+        .AW_READY(bus_aw_ready),
         .W_DATA(D_W_DATA),
         .W_STRB(D_W_STRB),
         .W_LAST(D_W_LAST),
-        .W_VALID(D_W_VALID),
-        .W_READY(D_W_READY),
-        .B_ID(D_B_ID),
-        .B_RESP(D_B_RESP),
-        .B_VALID(D_B_VALID),
-        .B_READY(D_B_READY),
+        .W_VALID(D_W_VALID && !uart_select),
+        .W_READY(bus_w_ready),
+        .B_ID(bus_b_id),
+        .B_RESP(bus_b_resp),
+        .B_VALID(bus_b_valid),
+        .B_READY(D_B_READY && !uart_select),
         .AR_ID(D_AR_ID),
         .AR_ADDR(D_AR_ADDR),
         .AR_LEN(D_AR_LEN),

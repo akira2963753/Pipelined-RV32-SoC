@@ -124,5 +124,7 @@
     // Unified memory: 49152 words = 192 KiB
     `define BRAM_DEPTH 49152
     `define BRAM_ADDR_W $clog2(`BRAM_DEPTH)
+    // UART transmit register, write only
+    `define UART_ADDR 32'h1000_0000
 
 `endif // SYSTEM_DEF_VH

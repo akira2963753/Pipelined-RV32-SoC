@@ -18,16 +18,12 @@ CACHE/
 |   |-- TESTBED.sv
 |   |-- PATTERN.sv
 |   `-- makefile
-|-- 01_RTL/
-|   |-- I_Cache.sv
-|   |-- D_Cache.sv
-|   |-- Cache_Top.sv
-|   |-- file.f
-|   `-- 01_run
-`-- legacy/
-    |-- I-CACHE/             # Legacy implementation, not in file.f
-    |-- D-CACHE/             # Legacy implementation, not in file.f
-    `-- Constraint.xdc       # Legacy Vivado constraint
+`-- 01_RTL/
+    |-- I_Cache.sv
+    |-- D_Cache.sv
+    |-- Cache_Top.sv
+    |-- file.f
+    `-- 01_run
 ```
 
 ## VCS Run
